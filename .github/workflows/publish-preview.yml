@@ -1,0 +1,52 @@
+name: Publish Ziling 3D preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-preview.yml']
+
+permissions: {}
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download and verify the approved preview
+        shell: bash
+        run: |
+          mkdir -p site
+          cat > checksums.txt <<'CHECKSUMS'
+          d014426fb9d6d4e8561df06f8476d984dc78fa9ef54929a440b10399bc856409  site/field-labels.js
+          eb67bcb90c9de5628d499b6b6d719847447dc6ccad8e02a454bf8b2186a1fb12  site/index.html
+          bb05fc4b36107d0448c1a6652467f3742d09aab079621b1ee71b84125afa23cd  site/scene-culverts-vines.bin
+          a0c4f1a909a91f79448866aa3d51ef912c7df8ce90a45be92df52a6764529236  site/scene-culverts.bin
+          19ba26c1e399edf260d0d7a4e505fddbc58f755291f8be7696c993463f92f0ae  site/scene-culverts.json
+          5dba09d662d0060ba5b480d29d0dccf1e8a73fe0d3bfb168417194f0a5fb3266  site/software.js
+          130cfe8f5a69e6f97dd08f5a8951a8a0f7e0d571a85b28b4eb794815a7641aa4  site/trial-labels.js
+          762629a8691d6cba5352a83b172066be1a279c6abd5e48b11a71e41556b28c1c  site/viewer.css
+          b8cf153ebd44ee7a8c8f9191dff0cab958b11fc500df808857ffb37b929b5116  site/viewer.js
+          CHECKSUMS
+          while read -r hash file; do
+            curl --fail --silent --show-error --location --retry 3 --connect-timeout 12 --max-time 90 \
+              --output "$file" "https://ziling-base-3d-review.ymuyi20.chatgpt.site/${file#site/}"
+          done < checksums.txt
+          sha256sum --check checksums.txt
+          touch site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
