@@ -1,9 +1,14 @@
-import { createSoftwareRenderer } from './software.js?v=2';
-import { createFieldLabels } from './field-labels.js?v=13';
+import { landscape } from './entrance.js?v=235';
+import { createSoftwareRenderer } from './software.js?v=4';
+import { createFieldLabels } from './field-labels.js?v=15';
 import { createTrialLabels } from './trial-labels.js?v=13';
 
 const byId = id => document.getElementById(id);
 const canvas = byId('model');
+const fieldMode = new URLSearchParams(location.search).get('mode') === 'field';
+document.body.classList.toggle('field-mode', fieldMode);
+const tell = (type, zone, plot) => parent.postMessage({source:'ziling-map',type,zone,plot},location.origin);
+
 const loading = byId('loading');
 
 const add = (a, b) => a.map((v, i) => v + b[i]);
@@ -26,7 +31,7 @@ async function load(path, kind) {
 function packed(name){
  const url=new URL('./'+name+'.z23?v=231',import.meta.url).href;
  return new Promise((ok,fail)=>{
- let w=new Worker(new URL('./decode23.js',import.meta.url));w.onmessage=e=>{w.terminate();if(typeof e.data==='string')fail(Error(e.data));else ok(e.data)};w.onerror=e=>{w.terminate();fail(Error(e.message))};w.postMessage({url})
+ let w=new Worker(new URL('./decode23.js?v=237',import.meta.url));w.onmessage=e=>{w.terminate();if(typeof e.data==='string')fail(Error(e.data));else ok(e.data)};w.onerror=e=>{w.terminate();fail(Error(e.message))};w.postMessage({url})
  })
 }
 const stages=[["播种", "萌发", "出苗", "秧苗", "分蘖", "拔节", "幼穗分化", "孕穗", "抽穗", "扬花", "乳熟", "软蜡熟", "硬蜡熟", "成熟"], ["播种", "萌发", "出苗", "三叶苗", "分蘖", "拔节", "孕穗", "抽穗", "扬花", "水熟", "乳熟", "软蜡熟", "硬蜡熟", "成熟"], ["播种", "萌发", "VE 出苗", "V3 三叶", "V6 六叶", "V9 九叶", "V12 十二叶", "VT 抽雄", "R1 吐丝", "R2 籽粒泡期", "R3 乳熟", "R4 面团期", "R5 凹陷期", "R6 生理成熟"]];
@@ -40,7 +45,7 @@ const cropInfo=x=>{
  return [i,j<0?(aliases[s]??-1):j]
 };
 const sample=[...'ABCDEFGHI'].map((id,i)=>({id,crop:i<3?'小麦':i===3?'油菜':'水稻',stage:i<3?'分蘖期':i===3?'莲座期':'已收获',live:i<4}));
-function states(){return window.parent.__zState?.a?.slice(0,9)||sample}
+function states(){return window.__zState?.a?.slice(0,9)||sample}
 function palette(){
 return new Float32Array(states().flatMap(x=>{
  const [i,j]=cropInfo(x);
@@ -126,18 +131,20 @@ function createRenderer(geometry, count, baseCount) {
     'uniform vec3 center, right, up, eye;',
     'uniform vec2 halfSize;',
     'uniform mat4 model;',
-    'uniform float perspective;',
+    'uniform float perspective; uniform vec3 orbitProjection;',
     'varying vec3 surface, facing;',
     'varying float plotID;',
     'void main() {',
     '  wp=(model*vec4(position,1.)).xyz;mat=material;if(offsetPlant.w>0.)wp=offsetPlant.xyz+position*offsetPlant.w;vec3 p=wp-center;',
     '  vec2 screen = vec2(dot(p,right), dot(p,up))/halfSize;',
     '  float depth = -dot(p,eye);',
-    '  gl_Position = perspective > 0.5 ? vec4(screen, 1.0004*depth-0.23, depth) : vec4(screen, depth/850.0, 1.0);',
+    '  gl_Position = perspective > 0.5 ? vec4(screen, 1.0004*depth-0.23, depth) : vec4(screen, depth*orbitProjection.y+orbitProjection.z, 1.0+depth*orbitProjection.x);',
     '  surface=offsetPlant.w>0.?leafColor*(.60+position.z*.63+offsetPlant.w*.07):color; facing = (model * vec4(normal,0.0)).xyz; plotID = plot;',
     '}'
   ].join('\n')));
-  gl.attachShader(program, shader(gl, gl.FRAGMENT_SHADER, `precision highp float;
+  const derivatives = gl.getExtension('OES_standard_derivatives');
+  gl.attachShader(program, shader(gl, gl.FRAGMENT_SHADER, `${derivatives ? '#extension GL_OES_standard_derivatives : enable' : ''}
+ precision highp float;
 varying vec3 surface,facing,wp;
 varying float plotID,mat;
 uniform float selecting,highlighted,span,exterior,realism;
@@ -149,6 +156,7 @@ float shadow(vec2 uv,float z){
 }
 void main(){
  if(selecting>.5){gl_FragColor=vec4(plotID/255.,0.,0.,1.);return;}
+ if(abs(mat-18.)<.4){gl_FragColor=vec4(surface,1.);return;}
  vec3 n=normalize(facing),base=surface;
  float nd=max(0.,dot(n,normalize(vec3(-.62,-.83,1.))));
  float occ=0.,ao=0.;
@@ -163,7 +171,17 @@ void main(){
  float b=texture2D(grainmap,uv*.44).r-.5;
  float c=texture2D(grainmap,uv*2.1).r-.5;
  float fade=1.-smoothstep(35.,160.,span);
- if(mat>.5&&mat<10.5){
+ if(abs(mat-19.)<.4){
+   vec2 tile=xy/.19;
+   vec2 edge=.5-abs(fract(tile)-.5);
+   vec2 pixel=${derivatives ? 'max(fwidth(tile),vec2(.025))' : 'vec2(max(.025,span*.008))'};
+   vec2 seam=(1.-smoothstep(vec2(0.),pixel,edge))*min(vec2(1.),.065/pixel);
+   base*=1.-.60*max(seam.x,seam.y)*(1.-smoothstep(20.,48.,span));
+   occ*=.48;
+ }else if(abs(mat-20.)<.4){
+   n=faceforward(n,-eye,n);
+   base*=1.12+.26*a;
+ }else if(mat>.5&&mat<10.5){
  vec4 crop=vec4(0.);
  for(int i=0;i<9;i++){if(abs(mat-float(i+1))<.25)crop=crops[i];}
  float row=sin((xy.x-.04*xy.y)*18.+a*1.3);
@@ -173,8 +191,8 @@ void main(){
  float cover=clamp(crop.a*(1.+.48*fade*row+.09*bed+.4*a+.53*b),0.,1.);
  base=mix(dirt,crop.rgb*(1.+a*.52+b*.44+.13*bed+.09*row*fade),cover);
  }else if(abs(mat-12.)<.4){
- float joint=min(abs(fract(uv.x/3.)-.5),abs(fract(uv.y/4.)-.5));
- base=mix(base,vec3(dot(base,vec3(.33))),.55)*(1.+.135*a+.095*b+.095*c-.25*fade*(1.-smoothstep(.002,.008,joint)));
+ // Continuous concrete with subtle variation, without a repeating slab grid.
+ base=mix(base,vec3(dot(base,vec3(.33))),.78)*(1.+.055*a+.035*b+.02*c);
  }else if(abs(mat-13.)<.4){
  float glint=pow(1.-abs(dot(n,eye)),3.);
  base=mix(base,vec3(.33,.61,.69),.31)+glint*.23+.09*a;
@@ -210,7 +228,7 @@ void main(){
     ['color', 3, gl.UNSIGNED_BYTE, true, 16], ['plot', 1, gl.UNSIGNED_BYTE, false, 19]
   ];
   const attributes = fields.map(([name, ...format]) => [gl.getAttribLocation(program, name), ...format]);
-  const uniforms = Object.fromEntries(['center', 'right', 'up', 'eye', 'halfSize', 'selecting', 'highlighted', 'model', 'perspective'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const uniforms = Object.fromEntries(['center', 'right', 'up', 'eye', 'halfSize', 'selecting', 'highlighted', 'model', 'perspective', 'orbitProjection'].map(name => [name, gl.getUniformLocation(program, name)]));
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.DITHER);
   gl.clearColor(0, 0, 0, 0);
@@ -266,6 +284,11 @@ void main(){
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.uniform3fv(uniforms.center, view.position ?? view.target);
     gl.uniform1f(uniforms.perspective, Number(Boolean(view.position)));
+    // Keep the target plane at the same scale while changing perspective.
+    const k = axes.convergence || 0;
+    const near = k ? Math.max(-850, .25-1/k) : -850;
+    const slope = (2+k*(850+near))/(850-near);
+    gl.uniform3f(uniforms.orbitProjection,k,slope,1+850*(k-slope));
     gl.uniformMatrix4fv(uniforms.model, false, identity);
     gl.uniform3fv(uniforms.right, axes.right);
     gl.uniform3fv(uniforms.up, axes.up);
@@ -324,15 +347,18 @@ void main(){
 }
 
 function cameraAxes(view) {
+  // Fade to a plan view overhead, and limit dolly travel at close zoom.
+  const convergence = view.orbit && !view.position
+    ? clamp((1.52-view.elevation)/.62,0,1)/Math.hypot(17,1.18*view.width) : 0;
   if (view.fixed) {
     const eye = unit(view.fixed.eye);
     const right = unit(cross(view.fixed.up, eye));
-    return { eye, right, up: cross(eye, right) };
+    return { eye, right, up: cross(eye, right), convergence };
   }
   const { azimuth, elevation } = view;
   const eye = [Math.cos(azimuth) * Math.cos(elevation), Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation)];
   const right = [-Math.sin(azimuth), Math.cos(azimuth), 0];
-  return { eye, right, up: cross(eye, right) };
+  return { eye, right, up: cross(eye, right), convergence };
 }
 
 function frustum(width, aspect) {
@@ -348,10 +374,10 @@ function run(scene, geometry) {
   const overview = cameras.get('三维总览');
   const entryView = {
     name: '入口视角',
-    eye: unit([-0.80, -0.48, 0.29]),
+    eye: unit([-1, -0.48, 0.43]),
     up: [0, 0, 1],
-    target: [64, -71.7, 0.3],
-    width: 24.54
+    target: [62, -74, 0.9],
+    width: 51
   };
   cameras.set(entryView.name, entryView);
   const plotCenter = scale(scene.plots.reduce((sum, plot) => add(sum, plot.center), [0, 0, 0]), 1 / scene.plots.length);
@@ -365,9 +391,45 @@ function run(scene, geometry) {
   let walkThroughRenderer;
   let roam;
   const fieldLabelToggle = byId('show-field-labels');
-  const drawFieldLabels = createFieldLabels(byId('field-labels'));
+  const drawFieldLabels = createFieldLabels(byId('field-labels'), zone => {
+    if (fieldMode || parent===window) chooseArea(zone,true);
+    else tell('zone',zone);
+  });
   const trialZone = byId('trial-zone');
-  const trialLabels = createTrialLabels(byId('trial-labels'), scene.plots);
+  const defaultView = fieldMode ? cameras.get('俯视布局') : overview;
+  let selectedZone=null;
+  let activeTrial=null;
+  const nameToggle=byId('show-trial-names');
+  byId('field-workflow').hidden=!fieldMode;
+  nameToggle.addEventListener('change', queueNames);
+  document.addEventListener('ziling-controls-layout', queueNames);
+  function queueNames(){queueDraw();}
+  async function chooseArea(zone, user){
+    selectedZone=zone;
+    const target=trialLabels.cameras[zone];
+    if(target && activeTrial!==zone) setCamera(target,target.name,zone);
+    else if(!target && activeTrial) setCamera(defaultView);
+    if(user){
+      if(!target && document.fullscreenElement){try{await document.exitFullscreen()}catch{}}
+      tell('zone',zone);
+    }
+    queueDraw();
+  }
+  const trialLabels = createTrialLabels(byId('trial-labels'), scene.plots, fieldMode ? async (zone,plot) => {
+    if(document.fullscreenElement){try{await document.exitFullscreen()}catch{}}
+    tell('plot',zone,plot);
+  } : null);
+  addEventListener('message', e=>{
+    if(e.origin!==location.origin||e.source!==parent||e.data?.source!=='ziling-dashboard')return;
+    const {zone,plot}=e.data;
+    const buttons=[...byId('trial-labels').querySelectorAll('button')];
+    const returning=fieldMode&&plot==null&&buttons.find(b=>b.dataset.zone===zone&&b.classList.contains('picked'));
+    for(const b of buttons)b.classList.toggle('picked',b.dataset.zone===zone&&b.dataset.plotId===String(plot));
+    if(returning)returning.focus({preventScroll:true});
+    if(typeof zone==='string' && /^[A-I]$/.test(zone)){
+      if(fieldMode)chooseArea(zone,false); else{selectedZone=zone;queueDraw()}
+    }else{selectedZone=null;queueDraw();}
+  });
   trialZone.disabled = false;
   const labelViews = new Set(['三维总览', '俯视布局']);
   fieldLabelToggle.disabled = false;
@@ -396,7 +458,7 @@ function run(scene, geometry) {
       }
       const axes = cameraAxes(view);
       const worldWidth = frustum(view.width, canvas.clientWidth / canvas.clientHeight);
-      drawFieldLabels({ view, axes, worldWidth, shown: fieldLabelToggle.checked && !trialZone.value });
+      drawFieldLabels({ view, axes, worldWidth, shown: fieldLabelToggle.checked && !trialZone.value, showNames: nameToggle.checked, selected:selectedZone });
       trialLabels.draw({ view, axes, worldWidth, zone: trialZone.value });
     });
   };
@@ -445,14 +507,14 @@ function run(scene, geometry) {
   function fill(){
     let o=byId('which'),v=o.selectedOptions[0]?.dataset.ref;o.replaceChildren();
     for(let x of states()){
-      let list=window.parent.__zState?.b?.filter(b=>b.zone===x.id&&!b.end)||[x];
+      let list=window.__zState?.b?.filter(b=>b.zone===x.id&&!b.end)||[x];
       for(let b of list){let [i,j]=cropInfo(b);if(!x.live||i<0||j<0)continue;
       let opt=new Option(x.id+'区 · '+b.crop+' '+b.stage,i+','+j);opt.dataset.ref=x.id+'-'+b.id;o.add(opt)}
     }
     for(let i=0;i<3;i++)o.add(new Option('图鉴 · '+grainNames[i]+'全生育期',i+',0'));
     if(v){const idx=[...o.options].findIndex(t=>t.dataset.ref===v);if(idx>=0)o.selectedIndex=idx;}
     byId('observe').disabled=!o.length;
-    byId('hint23').textContent=(window.parent.__zState?'读取工作台 · ':'示例种植 · ')+'田间按区示意，混种请选单株查看'
+    byId('hint23').textContent=(window.__zState?'读取工作台 · ':'示例种植 · ')+'田间按区示意，混种请选单株查看'
   }
   fill();addEventListener('z23data',fill);
   byId('showcrop').onchange=e=>{cropsOn=e.target.checked;queueDraw()};
@@ -489,12 +551,14 @@ function run(scene, geometry) {
   function setCamera(camera, name = camera.name, zone = '') {
     roam?.stop();
     trialZone.value = zone;
+    activeTrial = zone || null;
     const eye = unit(camera.eye);
     view.azimuth = Math.hypot(eye[0], eye[1]) > 0.0001 ? Math.atan2(eye[1], eye[0]) : Math.atan2(-camera.up[1], -camera.up[0]);
     view.elevation = clamp(Math.asin(eye[2]), -1.48, 1.55);
     view.target = [...camera.target];
     view.position = camera.position ? [...camera.position] : undefined;
     view.width = camera.width;
+    view.orbit = camera === entryView || camera.name === '办公区内部总览';
     view.fixed = camera;
     view.interior = Boolean(camera.interior);
     view.office = Boolean(camera.office);
@@ -506,7 +570,8 @@ function run(scene, geometry) {
       officeRequest = Promise.all([load('./office-layout.json?v=42','json'),packed('office')])
         .then(([metadata,mesh]) => {
           if (mesh.byteLength !== metadata.vertexCount*20) throw new Error('办公区模型数据不完整');
-          officeRenderer = createRenderer(mesh,metadata.vertexCount,metadata.vertexCount);
+          const garden = landscape(mesh);
+          officeRenderer = createRenderer(garden,garden.byteLength/20,garden.byteLength/20);
           if (view.office) loading.hidden=true;
           queueDraw();
         }).catch(error => { loading.textContent='办公区加载失败，点击视角重试'; console.error(error); })
@@ -529,6 +594,19 @@ function run(scene, geometry) {
     setCamera(cameras.get('办公区去顶俯视'));
     byId('office-cutaway').checked = true;
     byId('view-name').textContent = '办公区 · 去顶俯视';
+    queueDraw();
+  });
+  const rooms = byId('office-rooms');
+  for (const camera of cameras.values()) {
+    if (!camera.name.startsWith('办公房间｜')) continue;
+    rooms.append(new Option(camera.name.split('｜')[1], camera.name));
+  }
+  rooms.addEventListener('change', () => {
+    const camera = cameras.get(rooms.value);
+    if (!camera) return;
+    setCamera(camera);
+    byId('office-cutaway').checked = true;
+    byId('view-name').textContent = camera.name.replace('办公房间｜', '办公区 · ');
     queueDraw();
   });
   byId('office-angle').addEventListener('click', () => setCamera(cameras.get('办公区内部总览')));
@@ -599,7 +677,11 @@ function run(scene, geometry) {
     button.addEventListener('click', () => setCamera(cameras.get(name)));
     parent.append(button);
   }
-  for (const [label, name] of primary) appendButton(byId('views'), label, name);
+  for (const [label, name] of primary) {
+    if (!fieldMode || ['三维总览','俯视布局','试验小区'].includes(name)) appendButton(byId('views'), label, name);
+  }
+  if(fieldMode) byId('views').addEventListener('click',event=>{if(event.target.closest('button')){selectedZone=null;tell('reset');}});
+
   for (const [title, entries] of detailGroups) {
     const group = document.createElement('details');
     const titleNode = document.createElement('summary');
@@ -678,7 +760,7 @@ function run(scene, geometry) {
       ArrowLeft: () => rotate(12, 0), ArrowRight: () => rotate(-12, 0),
       ArrowUp: () => rotate(0, 12), ArrowDown: () => rotate(0, -12),
       '+': () => zoom(0.79), '=': () => zoom(0.79), '-': () => zoom(1.26),
-      Home: () => setCamera(overview)
+      Home: () => {setCamera(defaultView);tell('reset');}
     }[event.key];
     if (action) {
       event.preventDefault();
@@ -688,6 +770,11 @@ function run(scene, geometry) {
 
   trialZone.addEventListener('change', event => {
     const zone = event.currentTarget.value;
+    if(fieldMode){
+      if(zone)chooseArea(zone,true);
+      else {selectedZone=null;setCamera(defaultView);tell('reset');}
+      return;
+    }
     if (!zone) {
       setCamera(previousTrialView ?? overview);
       previousTrialView = null;
@@ -707,7 +794,7 @@ function run(scene, geometry) {
   });
   byId('plus').addEventListener('click', () => zoom(0.79));
   byId('minus').addEventListener('click', () => zoom(1.26));
-  byId('reset').addEventListener('click', () => setCamera(overview));
+  byId('reset').addEventListener('click', () => {selectedZone=null;setCamera(defaultView);tell('reset');});
   new ResizeObserver(queueDraw).observe(canvas);
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
@@ -764,8 +851,9 @@ function run(scene, geometry) {
       roamButton.disabled = false;
     }
   });
-  setCamera(overview);
+  setCamera(defaultView);
   loading.hidden = true;
+  tell('ready');
 }
 
 try {
@@ -773,7 +861,11 @@ try {
     load('./scene-culverts.json?v=43', 'json'),
     packed('land')
   ]);
-  run(scene, baseMesh);
+  const landscaped = landscape(baseMesh);
+  const added = (landscaped.byteLength - baseMesh.byteLength) / 20;
+  scene.baseVertexCount += added;
+  scene.vertexCount += added;
+  run(scene, landscaped);
 } catch (error) {
   loading.textContent = error.message.includes('WebGL') ? error.message : '模型未能加载，请刷新页面重试。';
   console.error(error);

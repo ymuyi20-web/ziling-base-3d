@@ -25,7 +25,7 @@ export function mapTrials(plots) {
   }));
 }
 
-export function createTrialLabels(layer, plots) {
+export function createTrialLabels(layer, plots, onPick) {
   const trials = mapTrials(plots);
   const cameras = {};
   const labels = [];
@@ -38,7 +38,14 @@ export function createTrialLabels(layer, plots) {
 
     for (const { code, plot } of assignments) {
       byPlot.set(plot.id, { zone, code });
-      const node = document.createElement('li');
+      const node = document.createElement(onPick ? 'button' : 'li');
+      if (onPick) {
+        node.type = 'button';
+        node.dataset.plotId = plot.id;
+        node.dataset.zone = zone;
+        node.setAttribute('aria-label', zone + '区 ' + code);
+        node.addEventListener('click', () => onPick(zone, plot.id));
+      }
       node.className = 'trial-label';
       node.dataset.treatment = code.substring(0, 2);
       node.textContent = code;
