@@ -8,7 +8,8 @@ function showPanel(show) {
   menu.setAttribute('aria-expanded', String(show));
   document.dispatchEvent(new Event('ziling-controls-layout'));
 }
-showPanel(false);
+// Expand on the standalone page; keep embedded viewers compact.
+showPanel(window.self === window.top);
 menu.addEventListener('click', () => showPanel(panel.hidden));
 function fullState() {
   const active = document.fullscreenElement === shell;
